@@ -79,6 +79,7 @@ export async function build({p,out,readback=false}){
   const repo=await api('');demand(repo.full_name===REPO&&repo.private===false);
   const release=await api('/releases/'+p.releaseId);
   demand(release.id===p.releaseId&&release.tag_name===p.tag&&release.immutable===true&&release.draft===false&&release.published_at);
+  demand(Array.isArray(release.assets)&&release.assets.length===ROLES.length);
   const releases=await api('/releases?per_page=2');
   demand(Array.isArray(releases)&&releases.length===1&&releases[0].id===p.releaseId);
   const ref=await api('/git/ref/tags/'+encodeURIComponent(p.tag));
