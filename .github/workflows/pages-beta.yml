@@ -1,0 +1,103 @@
+name: Reviewed first Beta Pages promotion
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact immutable release tag independently reviewed
+        required: true
+        type: string
+      policy_sha256:
+        description: Independently reviewed SHA-256 of channel/approved-release.json
+        required: true
+        type: string
+      free_allowance_confirmed:
+        description: Owner checked public standard runner/free storage allowance and no-charge conditions for this run
+        required: true
+        default: false
+        type: boolean
+      promote:
+        description: Owner explicitly promotes this independently reviewed exact first release
+        required: true
+        default: false
+        type: boolean
+permissions: {}
+concurrency:
+  group: bem-public-beta-pages
+  cancel-in-progress: false
+env:
+  DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
+  BEM_TAG: ${{ inputs.tag }}
+  BEM_POLICY_SHA256: ${{ inputs.policy_sha256 }}
+  BEM_FREE_ALLOWANCE_CONFIRMED: ${{ inputs.free_allowance_confirmed }}
+jobs:
+  verify:
+    if: github.repository == 'jurijbakh-source/BEM-Messenger-Beta' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # official v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify exact immutable release and both signed native feeds
+        run: node channel/build-site.mjs
+      - name: Prepare first-release rollback (unchanged landing only)
+        if: inputs.promote
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir _rollback
+          cp index.html _rollback/index.html
+      - name: Upload rollback before candidate
+        if: inputs.promote
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # official v5.0.1; nested upload-artifact also SHA pinned
+        with:
+          name: bem-pages-rollback
+          path: _rollback
+          retention-days: 1
+      - name: Upload verified candidate only
+        if: inputs.promote
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # official v5.0.1
+        with:
+          name: bem-pages-candidate
+          path: _site
+          retention-days: 1
+  promote:
+    needs: verify
+    if: inputs.promote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # official v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check that the first-release rollback still matches live Pages
+        id: previous
+        run: node channel/build-site.mjs verify-original-landing
+      - name: Promote exact verified artifact
+        id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # official v5.0.1
+        with:
+          artifact_name: bem-pages-candidate
+      - name: Direct HTTPS readback of landing, manifests, sidecars and payloads
+        run: node channel/build-site.mjs readback
+      - name: Roll back failed first publication to unchanged landing
+        if: failure() && steps.previous.outcome == 'success'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # official v5.0.1
+        with:
+          artifact_name: bem-pages-rollback
+      - name: Confirm restored landing bytes
+        if: failure() && steps.previous.outcome == 'success'
+        run: node channel/build-site.mjs verify-original-landing
